@@ -123,3 +123,9 @@ _Esta etapa substitui no runtime as exceções específicas por Dexter/Ressurrei
 - [x] **Preview, build e código-fonte** — Executar as correções necessárias, validar TypeScript/build e o fluxo no Preview da Manus, disponibilizar o código-fonte atualizado e manter o site sem publicação. Evidência: `npx tsc --noEmit`, `npm run build` e `git diff --check` passaram; Preview ativo, sem redesenho da interface; pacote ZIP completo regenerado sem `node_modules`, `dist`, `.git` ou segredos; Auto Publish desativado e nenhum publish realizado.
 
 - [ ] **Reteste do Servidor 1 — evidência 2026-12-01:** os add-ons Fenix/Frost devolvem `externalUrl` HTML, enquanto Kairou mudou de `streams` para `sources`; o relay same-origin restrito foi implementado e a busca real no Preview retornou 5 fontes para filme (Inception), 4 para série (Dexter T1:E1) e 6 para anime (T1:E1). Reprodução real dessas opções ainda precisa ser confirmada. O proxy de mídia/allowlist e Servidor 2 não foram alterados.
+
+
+## Correção de disponibilidade na Vercel — 2026-12-01
+
+- [x] **Rota de extração serverless:** disponibilizar `/api/stream-extract` também como função Edge da Vercel, consultando somente `https://www.kairou.space/api/extract`, validando TMDb/IMDb e retornando `sources` com `Cache-Control: no-store`. A rota foi compilada e testada no harness Web `Request`/`Response` para filme, série e anime; 5, 5 e 3 fontes respectivamente; ID inválido retorna 400.
+- [ ] **Confirmação no ambiente Vercel do usuário:** publicar/atualizar a implantação e verificar a função no domínio Vercel ainda não foi possível nesta sessão. O usuário precisa reenviar o projeto atualizado/redeploy; não fiz publicação externa.
