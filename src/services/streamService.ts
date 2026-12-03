@@ -49,7 +49,7 @@ const ADDONS: Addon[] = [
 ];
 
 const TIMEOUT_MS = 7_000;
-const KAIRON_TIMEOUT_MS = 15_000;
+const KAIRON_TIMEOUT_MS = 28_000;
 const KAIRON = 'https://www.kairou.space';
 const LOW_TRUST_HOSTS = ['koyeb.app', 'squareweb.app', 'shardweb.app', 'archive.org', 'v-net.work'];
 
@@ -94,33 +94,12 @@ async function getJSON(url: string, signal?: AbortSignal, timeoutMs = TIMEOUT_MS
   }
 }
 
-function makeWorkerRelayUrl(url: string, referer?: string): string {
-  const params = new URLSearchParams({ cf: '0', url });
-  if (referer) params.set('referer', referer);
-  return `${KAIRON}/api/proxy?${params.toString()}`;
+/** Consulta o provedor diretamente. */
+async function getProviderJSON(url: string, signal?: AbortSignal): Promise<any | null> {
+  return getJSON(url, signal);
 }
 
-function providerReferer(rawUrl: string, fallback?: string): string | undefined {
-  try {
-    const host = new URL(rawUrl).hostname.toLowerCase();
-    if (host.endsWith('zunderflix.lat')) return 'https://zunderflix.lat/';
-    if (host.endsWith('fenixflix.fenixhub.online')) return 'https://fenixflix.fenixhub.online/';
-    if (host.endsWith('cnvods.com')) return 'https://cnvods.com/';
-    if (host.endsWith('cloutteam.com')) return 'https://froststream.cloutteam.com/';
-  } catch {
-    // Relative media URLs use the provider's known origin as Referer.
-  }
-  return fallback;
-}
-
-/** Consulta o provedor e, se CORS ou a origem impedir a resposta, o Worker do original. */
-async function getProviderJSON(url: string, signal?: AbortSignal, referer?: string): Promise<any | null> {
-  const direct = await getJSON(url, signal);
-  if (direct !== null || signal?.aborted) return direct;
-  return getJSON(makeWorkerRelayUrl(url, referer), signal);
-}
-
-function mediaCandidates(rawUrl: string, referer?: string): MediaCandidate[] {
+function mediaCandidates(rawUrl: string): MediaCandidate[] {
   let upstream: URL;
   try {
     upstream = new URL(rawUrl.trim(), KAIRON);
@@ -134,7 +113,7 @@ function mediaCandidates(rawUrl: string, referer?: string): MediaCandidate[] {
     return [{ url: upstream.toString(), kind: 'direct', proxied: false }];
   }
 
-  // Uma URL Kairou já é proxyada; não encadear outra camada de relay.
+  // Uma URL Kairou já vem assinada com mediaToken; preservar como está.
   if (upstream.hostname.toLowerCase() === 'www.kairou.space' && upstream.pathname.startsWith('/api/proxy')) {
     return [{ url: upstream.toString(), kind: 'worker', proxied: true }];
   }
@@ -149,18 +128,8 @@ function mediaCandidates(rawUrl: string, referer?: string): MediaCandidate[] {
     return [{ url: upstream.toString(), kind: 'local', proxied: true }];
   }
 
-  const upstreamReferer = providerReferer(upstream.toString(), referer);
-  const direct: MediaCandidate = { url: upstream.toString(), kind: 'direct', proxied: false };
-  const worker: MediaCandidate = {
-    url: makeWorkerRelayUrl(upstream.toString(), upstreamReferer),
-    kind: 'worker',
-    proxied: true,
-  };
-  // HTTP nunca fica como única opção sob uma página HTTPS.
-  if (upstream.protocol === 'http:' || upstreamReferer) {
-    return upstream.protocol === 'https:' ? [worker, direct] : [worker];
-  }
-  return [direct, worker];
+  if (upstream.protocol !== 'https:') return [];
+  return [{ url: upstream.toString(), kind: 'direct', proxied: false }];
 }
 
 function parseQuality(text: string, url = ''): { quality: string; rank: number } {
@@ -210,7 +179,8 @@ function isRejected(url: string): boolean {
     || value.includes('koyeb.app')
     || value.includes('squareweb.app')
     || value.includes('shardweb.app')
-    || value.includes('.mkv');
+    || value.includes('.mkv')
+    || /\.mpd(?:\?|&|$)/i.test(value);
 }
 
 function isLowTrustUrl(url: string): boolean {
@@ -330,7 +300,7 @@ async function queryAddon(
   if (signal?.aborted) return [];
   const path = buildStreamPath(id, isSeries, season, episode);
   const requestStreams = async (): Promise<any[]> => {
-    const json = await getProviderJSON(`${addon.host}${path}`, signal, `${addon.host}/`);
+    const json = await getProviderJSON(`${addon.host}${path}`, signal);
     return Array.isArray(json?.streams) ? json.streams : [];
   };
 
@@ -358,7 +328,7 @@ async function queryAddon(
       })
       : [];
     const label = String(raw.title ?? raw.description ?? raw.name ?? 'Opção');
-    const candidates = mediaCandidates(sourceUrl, `${addon.host}/`);
+    const candidates = mediaCandidates(sourceUrl);
     candidates.forEach((candidate) => {
       results.push({
         id: `${addon.name}-${id}-${index}-${candidate.kind}`.replace(/\s/g, ''),
@@ -378,7 +348,7 @@ async function queryAddon(
           const freshItem = findMatchingFreshItem(fresh, raw, sourceUrl, (item: any) => item?.url);
           const freshUrl = freshItem?.url;
           if (typeof freshUrl !== 'string' || isRejected(freshUrl)) return null;
-          const refreshed = mediaCandidates(freshUrl, `${addon.host}/`);
+          const refreshed = mediaCandidates(freshUrl);
           return refreshed.find((item) => item.kind === candidate.kind)?.url ?? refreshed[0]?.url ?? null;
         },
       });
@@ -404,7 +374,6 @@ async function fetchZunderflix(
     const json = await getProviderJSON(
       `https://zunderflix.lat/api/media/sources?${params.toString()}`,
       signal,
-      'https://zunderflix.lat/',
     );
     return Array.isArray(json?.sources) ? json.sources : [];
   };
@@ -416,7 +385,7 @@ async function fetchZunderflix(
     if (typeof path !== 'string' || !path) return;
     const rawUrl = path.startsWith('http') ? path : `https://zunderflix.lat${path}`;
     if (isRejected(rawUrl)) return;
-    const candidates = mediaCandidates(rawUrl, 'https://zunderflix.lat/');
+    const candidates = mediaCandidates(rawUrl);
     const { quality, rank } = parseQuality(item?.label || '', rawUrl);
     const isHls = /\.m3u8/i.test(path) || item?.nativeHls === true || item?.hls === true;
     candidates.forEach((candidate) => {
@@ -440,7 +409,7 @@ async function fetchZunderflix(
           const freshPath = freshItem?.src;
           if (typeof freshPath !== 'string' || !freshPath) return null;
           const freshUrl = freshPath.startsWith('http') ? freshPath : `https://zunderflix.lat${freshPath}`;
-          const refreshed = mediaCandidates(freshUrl, 'https://zunderflix.lat/');
+          const refreshed = mediaCandidates(freshUrl);
           return refreshed.find((entry) => entry.kind === candidate.kind)?.url ?? refreshed[0]?.url ?? null;
         },
       });
@@ -478,6 +447,7 @@ async function fetchKairouExtract(
   list.forEach((item: any, index: number) => {
     const rawUrl = item?.url;
     if (typeof rawUrl !== 'string' || !rawUrl || item.infoHash) return;
+    if (item.kind === 'dash' || item.type === 'dash') return;
     let absoluteUrl: string;
     try { absoluteUrl = new URL(rawUrl, KAIRON).toString(); } catch { return; }
     if (isRejected(absoluteUrl)) return;
@@ -485,21 +455,24 @@ async function fetchKairouExtract(
       item.providerName, item.provider, item.serverLabel, item.title,
       item.name, item.quality, item.resolution,
     ].filter((value): value is string => typeof value === 'string').join(' ');
-    const candidates = mediaCandidates(absoluteUrl, `${KAIRON}/`);
+    const candidates = mediaCandidates(absoluteUrl);
     const parsed = parseQuality(text, absoluteUrl);
     const isHls = item.isHls === true || item.type === 'hls' || item.kind === 'hls' || isHlsUrl(absoluteUrl);
+    const hasPtAudioTrack = Array.isArray(item.audioTracks) && item.audioTracks.some((track: any) =>
+      /^(pt|por|pb)/i.test(String(track?.language ?? '')) || looksDubbed(String(track?.label ?? '')),
+    );
     const providerLabel = String(item.providerName || item.provider || item.name || item.serverLabel || 'Worker alta velocidade');
     const quality = item.quality || item.resolution || (item.height ? `${item.height}p` : parsed.quality);
     candidates.forEach((candidate) => {
       results.push({
         id: `kairou-${index}-${candidate.kind}`,
         provider: 'Kairou Worker',
-        label: `${providerLabel.replace(/\s*\[[^\]]*\]$/, '')} · ${candidate.kind}`,
+        label: `${providerLabel.replace(/\s*\[[^\]]*\]$/, '')} · ${isHls ? 'hls' : 'mp4'}`,
         url: candidate.url,
         isHls,
         quality,
         qualityRank: Number.isFinite(Number(item.rank)) ? Number(item.rank) : parsed.rank,
-        isDubbed: looksDubbed(text) || item.isDub === true || item.isDubbed === true,
+        isDubbed: (looksDubbed(text) || item.isDub === true || item.isDubbed === true || hasPtAudioTrack) && !/\b(?:leg|legendado)\b/i.test(text),
         proxied: candidate.proxied,
         renew: async () => {
           const fresh = await requestStreams();
@@ -512,7 +485,7 @@ async function fetchKairouExtract(
           if (typeof freshRaw !== 'string' || !freshRaw) return null;
           let freshUrl: string;
           try { freshUrl = new URL(freshRaw, KAIRON).toString(); } catch { return null; }
-          const refreshed = mediaCandidates(freshUrl, `${KAIRON}/`);
+          const refreshed = mediaCandidates(freshUrl);
           return refreshed.find((entry) => entry.kind === candidate.kind)?.url ?? refreshed[0]?.url ?? null;
         },
       });

@@ -45,6 +45,64 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(JSON.stringify(data));
 }
 
+const KAIROU_BASE = 'https://www.kairou.space';
+const KAIROU_SESSION_TTL_MS = 7 * 60 * 60 * 1000;
+let cachedKairouSession = { cookie: '', expiresAt: 0 };
+let kairouSessionPromise = null;
+
+function extractCookieHeader(response) {
+  const setCookies = typeof response.headers.getSetCookie === 'function'
+    ? response.headers.getSetCookie()
+    : [response.headers.get('set-cookie')].filter(Boolean);
+  const pairs = setCookies
+    .map((entry) => String(entry).split(';')[0].trim())
+    .filter((pair) => pair.includes('='));
+  return pairs.join('; ');
+}
+
+async function getKairouSessionCookie(forceRefresh = false) {
+  if (!forceRefresh && cachedKairouSession.cookie && Date.now() < cachedKairouSession.expiresAt) {
+    return cachedKairouSession.cookie;
+  }
+  if (forceRefresh) {
+    cachedKairouSession = { cookie: '', expiresAt: 0 };
+  }
+  if (!kairouSessionPromise) {
+    kairouSessionPromise = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8_000);
+      try {
+        const response = await fetch(`${KAIROU_BASE}/api/playback/session`, {
+          method: 'POST',
+          headers: {
+            'X-Kairou-Playback': '1',
+            Origin: KAIROU_BASE,
+            Referer: `${KAIROU_BASE}/`,
+            Accept: '*/*',
+          },
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!response.ok) return '';
+        const cookie = extractCookieHeader(response);
+        if (cookie) {
+          cachedKairouSession = {
+            cookie,
+            expiresAt: Date.now() + KAIROU_SESSION_TTL_MS,
+          };
+        }
+        return cookie;
+      } catch {
+        return '';
+      } finally {
+        clearTimeout(timer);
+        kairouSessionPromise = null;
+      }
+    })();
+  }
+  return kairouSessionPromise;
+}
+
 async function handleStreamExtract(req, res, pathname) {
   if (pathname !== '/api/stream-extract') return false;
   if (req.method !== 'GET') {
@@ -76,13 +134,29 @@ async function handleStreamExtract(req, res, pathname) {
   });
   if (imdbId) upstreamQuery.set('imdbId', imdbId);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 18_000);
+  const timer = setTimeout(() => controller.abort(), 25_000);
   try {
-    const response = await fetch(`https://www.kairou.space/api/extract?${upstreamQuery}`, {
-      headers: { Accept: 'application/json' },
+    const requestExtract = async (cookie) => fetch(`${KAIROU_BASE}/api/extract?${upstreamQuery}`, {
+      headers: {
+        Accept: 'application/json',
+        Origin: KAIROU_BASE,
+        Referer: `${KAIROU_BASE}/`,
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
       cache: 'no-store',
       signal: controller.signal,
     });
+
+    let cookie = await getKairouSessionCookie(false);
+    let response = await requestExtract(cookie);
+    if (response.status === 403) {
+      await response.body?.cancel().catch(() => undefined);
+      cookie = await getKairouSessionCookie(true);
+      if (cookie) {
+        response = await requestExtract(cookie);
+      }
+    }
+
     if (!response.ok) {
       sendJson(res, 502, { error: 'O serviço de fontes está temporariamente indisponível.' });
       return true;

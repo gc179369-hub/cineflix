@@ -12,8 +12,9 @@ const __dirname = path.dirname(__filename);
 export default defineConfig({
   plugins: [react(), tailwindcss(), viteSingleFile()],
   server: {
-    // O Preview encaminha o host regional da Manus ao Vite.
-    allowedHosts: [".us5.manus.computer"],
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: true,
   },
   resolve: {
     alias: {
