@@ -129,3 +129,9 @@ _Esta etapa substitui no runtime as exceções específicas por Dexter/Ressurrei
 
 - [x] **Rota de extração serverless:** disponibilizar `/api/stream-extract` também como função Edge da Vercel, consultando somente `https://www.kairou.space/api/extract`, validando TMDb/IMDb e retornando `sources` com `Cache-Control: no-store`. A rota foi compilada e testada no harness Web `Request`/`Response` para filme, série e anime; 5, 5 e 3 fontes respectivamente; ID inválido retorna 400.
 - [ ] **Confirmação no ambiente Vercel do usuário:** publicar/atualizar a implantação e verificar a função no domínio Vercel ainda não foi possível nesta sessão. O usuário precisa reenviar o projeto atualizado/redeploy; não fiz publicação externa.
+
+## Correção Servidor 1 — relay atualizado (2026-12-03)
+- [x] **Consulta e transporte same-origin** — Restaurado `/api/stream-proxy` para Preview e Vercel Edge, com Range/206, redirects limitados, allowlist restrita e User-Agent de navegador; add-ons JSON consultados sem Referer. FenixFlix também não recebe Referer ao entregar mídia porque isso aciona `SUSPENDED_ANTI_ATTACK`.
+- [x] **Reteste de fonte no Preview** — Relay retornou API HTTP 200 e fontes para amostras de filme (10), série (7) e anime (4). A primeira mídia de cada amostra respondeu `206 video/mp4` ao Range; redirect CDN/Worker foi adicionado à allowlist somente após confirmar a origem e o MIME. Build, `tsc --noEmit`, `git diff --check`, health e manifesto de rotas passaram.
+- [ ] **Limitações externas** — Kairou `/api/extract` permanece bloqueado pelo upstream (`403 playback_session_required`); CS Dublado respondeu 401. Os testes de Range verificam cabeçalhos e início da mídia, não uma sessão completa de reprodução pelo usuário nem todo o catálogo.
+- [x] **Entrega e publicação** — Preview permanece ativo; Auto Publish continua desligado; nenhuma produção foi publicada. ZIP-fonte foi gerado sem `.git`, `node_modules`, `.env` ou build temporário.

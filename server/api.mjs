@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { BRAYAN_SESSION_EXPIRES_AT_MS, getPool, initializeDatabase } from './db.mjs';
 import { handleMediaProxy } from './mediaProxy.mjs';
+import { handleStreamProxy } from './streamProxy.mjs';
 
 const PROFILE_ID = 'brayan-mods';
 const COOKIE_NAME = 'cineflix_brayan_session';
@@ -45,64 +46,6 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(JSON.stringify(data));
 }
 
-const KAIROU_BASE = 'https://www.kairou.space';
-const KAIROU_SESSION_TTL_MS = 7 * 60 * 60 * 1000;
-let cachedKairouSession = { cookie: '', expiresAt: 0 };
-let kairouSessionPromise = null;
-
-function extractCookieHeader(response) {
-  const setCookies = typeof response.headers.getSetCookie === 'function'
-    ? response.headers.getSetCookie()
-    : [response.headers.get('set-cookie')].filter(Boolean);
-  const pairs = setCookies
-    .map((entry) => String(entry).split(';')[0].trim())
-    .filter((pair) => pair.includes('='));
-  return pairs.join('; ');
-}
-
-async function getKairouSessionCookie(forceRefresh = false) {
-  if (!forceRefresh && cachedKairouSession.cookie && Date.now() < cachedKairouSession.expiresAt) {
-    return cachedKairouSession.cookie;
-  }
-  if (forceRefresh) {
-    cachedKairouSession = { cookie: '', expiresAt: 0 };
-  }
-  if (!kairouSessionPromise) {
-    kairouSessionPromise = (async () => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8_000);
-      try {
-        const response = await fetch(`${KAIROU_BASE}/api/playback/session`, {
-          method: 'POST',
-          headers: {
-            'X-Kairou-Playback': '1',
-            Origin: KAIROU_BASE,
-            Referer: `${KAIROU_BASE}/`,
-            Accept: '*/*',
-          },
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        if (!response.ok) return '';
-        const cookie = extractCookieHeader(response);
-        if (cookie) {
-          cachedKairouSession = {
-            cookie,
-            expiresAt: Date.now() + KAIROU_SESSION_TTL_MS,
-          };
-        }
-        return cookie;
-      } catch {
-        return '';
-      } finally {
-        clearTimeout(timer);
-        kairouSessionPromise = null;
-      }
-    })();
-  }
-  return kairouSessionPromise;
-}
-
 async function handleStreamExtract(req, res, pathname) {
   if (pathname !== '/api/stream-extract') return false;
   if (req.method !== 'GET') {
@@ -134,29 +77,13 @@ async function handleStreamExtract(req, res, pathname) {
   });
   if (imdbId) upstreamQuery.set('imdbId', imdbId);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25_000);
+  const timer = setTimeout(() => controller.abort(), 18_000);
   try {
-    const requestExtract = async (cookie) => fetch(`${KAIROU_BASE}/api/extract?${upstreamQuery}`, {
-      headers: {
-        Accept: 'application/json',
-        Origin: KAIROU_BASE,
-        Referer: `${KAIROU_BASE}/`,
-        ...(cookie ? { Cookie: cookie } : {}),
-      },
+    const response = await fetch(`https://www.kairou.space/api/extract?${upstreamQuery}`, {
+      headers: { Accept: 'application/json' },
       cache: 'no-store',
       signal: controller.signal,
     });
-
-    let cookie = await getKairouSessionCookie(false);
-    let response = await requestExtract(cookie);
-    if (response.status === 403) {
-      await response.body?.cancel().catch(() => undefined);
-      cookie = await getKairouSessionCookie(true);
-      if (cookie) {
-        response = await requestExtract(cookie);
-      }
-    }
-
     if (!response.ok) {
       sendJson(res, 502, { error: 'O serviço de fontes está temporariamente indisponível.' });
       return true;
@@ -414,6 +341,7 @@ export async function handleApi(req, res) {
   const pathname = new URL(req.url || '/', 'http://cineflix.local').pathname;
   try {
     if (await handleMediaProxy(req, res, pathname)) return;
+    if (await handleStreamProxy(req, res, pathname)) return;
     if (await handleStreamExtract(req, res, pathname)) return;
 
     if (pathname === '/api/health' && req.method === 'GET') {
@@ -503,6 +431,10 @@ export async function handleApi(req, res) {
 
     return sendJson(res, 405, { error: 'Método não permitido.' }, { Allow: 'GET, PUT, DELETE' });
   } catch (error) {
+    if (res.headersSent) {
+      if (!res.destroyed) res.destroy();
+      return;
+    }
     if (error?.status) return sendJson(res, error.status, { error: error.message });
     const safeErrorCode = typeof error?.code === 'string' ? error.code : error?.name || 'unknown';
     console.error(`[Cineflix API] Falha ao processar solicitação de perfil (${safeErrorCode}).`);

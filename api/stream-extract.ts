@@ -10,39 +10,6 @@ function jsonResponse(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
 }
 
-const KAIROU_BASE = 'https://www.kairou.space';
-
-function extractCookieHeader(response: Response): string {
-  const headersWithGetSetCookie = response.headers as Headers & { getSetCookie?: () => string[] };
-  const setCookies = typeof headersWithGetSetCookie.getSetCookie === 'function'
-    ? headersWithGetSetCookie.getSetCookie()
-    : [response.headers.get('set-cookie')].filter((value): value is string => Boolean(value));
-  return setCookies
-    .map((entry) => entry.split(';')[0].trim())
-    .filter((pair) => pair.includes('='))
-    .join('; ');
-}
-
-async function fetchKairouSessionCookie(signal: AbortSignal): Promise<string> {
-  try {
-    const response = await fetch(`${KAIROU_BASE}/api/playback/session`, {
-      method: 'POST',
-      headers: {
-        'X-Kairou-Playback': '1',
-        Origin: KAIROU_BASE,
-        Referer: `${KAIROU_BASE}/`,
-        Accept: '*/*',
-      },
-      cache: 'no-store',
-      signal,
-    });
-    if (!response.ok) return '';
-    return extractCookieHeader(response);
-  } catch {
-    return '';
-  }
-}
-
 export default async function handler(request: Request): Promise<Response> {
   if (request.method !== 'GET') {
     return jsonResponse(405, { error: 'Método não permitido.' });
@@ -73,16 +40,10 @@ export default async function handler(request: Request): Promise<Response> {
   if (imdbId) upstreamQuery.set('imdbId', imdbId);
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25_000);
+  const timer = setTimeout(() => controller.abort(), 12_000);
   try {
-    const cookie = await fetchKairouSessionCookie(controller.signal);
-    const upstream = await fetch(`${KAIROU_BASE}/api/extract?${upstreamQuery}`, {
-      headers: {
-        Accept: 'application/json',
-        Origin: KAIROU_BASE,
-        Referer: `${KAIROU_BASE}/`,
-        ...(cookie ? { Cookie: cookie } : {}),
-      },
+    const upstream = await fetch(`https://www.kairou.space/api/extract?${upstreamQuery}`, {
+      headers: { Accept: 'application/json' },
       cache: 'no-store',
       signal: controller.signal,
     });
